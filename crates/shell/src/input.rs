@@ -1291,7 +1291,25 @@ impl App {
         self.commit_field();
         self.st.field = f;
         if let Some(f) = f {
-            self.st.drafts.entry(f).or_default();
+            // Seed numeric/settings fields once so clicking doesn't start blank.
+            let seed = match f {
+                Field::RelayTotal => Some(format!("{:.2}", self.st.cfg.ai.relay_total)),
+                Field::Name => Some(self.st.cfg.general.name.clone()).filter(|s| !s.is_empty()),
+                Field::Words => Some(self.st.cfg.pill.words.clone()).filter(|s| !s.is_empty()),
+                Field::Engine => Some(self.st.cfg.search.own.clone()).filter(|s| !s.is_empty()),
+                Field::Github => Some(self.st.cfg.feeds.github.clone()).filter(|s| !s.is_empty()),
+                _ => None,
+            };
+            let entry = self.st.drafts.entry(f).or_default();
+            if entry.text.trim().is_empty() {
+                let _ = seed;
+            }
+            if entry.text.is_empty() {
+                if let Some(s) = seed {
+                    entry.text = s;
+                    entry.caret = entry.text.len();
+                }
+            }
         } else if let Some(h) = self.keyboard.take() {
             let _ = win::keyboard(h, false);
             self.make_room(h, None);

@@ -760,7 +760,8 @@ pub fn recent(max: usize) -> Vec<(String, String)> {
     }
     out
 }
-fn link_target(lnk: &str) -> Option<String> {
+/// Target path of a `.lnk` shortcut, if readable.
+pub fn link_target(lnk: &str) -> Option<String> {
     unsafe {
         let i: IShellItem2 = SHCreateItemFromParsingName(&HSTRING::from(lnk), None).ok()?;
         Some(prop(&i, &PKEY_Link_TargetParsingPath)).filter(|t| !t.is_empty())
@@ -844,6 +845,11 @@ impl Drop for Source {
             }
         }
     }
+}
+
+/// The user's Windows Startup folder.
+pub fn startup_dir() -> Option<PathBuf> {
+    known_dir(&FOLDERID_Startup)
 }
 
 pub(crate) fn known_dir(id: &GUID) -> Option<PathBuf> {

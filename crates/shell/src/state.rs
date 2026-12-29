@@ -185,6 +185,8 @@ pub enum Field {
     Clips,
     /// The search in the settings.
     Find,
+    /// Total quota for a pay-by-use relay.
+    RelayTotal,
 }
 
 #[derive(Clone, Debug, PartialEq)]

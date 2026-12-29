@@ -9,6 +9,7 @@ const MONTH: i64 = 30 * DAY;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Report {
     Limits(Plan),
+    Many(Vec<Plan>),
     /// An answer, but with no limits: not signed in with a plan, or too old to give them in this form.
     Nothing,
     /// The question was taken for a conversation, which counts towards the limits. Never ask again.
@@ -94,6 +95,22 @@ pub fn codex_report(answer: &Value, seen: i64) -> Report {
     report("codex", "Codex", windows.into_iter().flatten().collect(), seen)
 }
 
+/// The answer of Antigravity CLI to `agy usage --json`.
+pub fn antigravity_report(json: &str, seen: i64) -> Report {
+    let v = serde_json::from_str::<Value>(json).ok().or_else(|| json.lines().rev().find_map(|l| serde_json::from_str::<Value>(l).ok()));
+    let Some(v) = v else { return Report::Nothing };
+    let more = |p: &str| v.pointer(p).and_then(Value::as_f64).is_some_and(|n| n > 0.0);
+    if more("/num_turns") || more("/usage/output_tokens") {
+        return Report::Spent;
+    }
+    let plans = super::saved::plans(&v, "antigravity", seen);
+    if plans.is_empty() {
+        Report::Nothing
+    } else {
+        Report::Many(plans)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::merge;
@@ -175,5 +192,20 @@ mod tests {
         assert_eq!(of(r#"{"unit":"usd","used":"12.50","limit":"unlimited","remainingPercent":100}"#), Report::Nothing);
         let Report::Limits(p) = of(r#"{"used":"1","limit":"0"}"#) else { panic!() };
         assert_eq!(p.windows[0].used, 100.0, "none at all is none left");
+    }
+    #[test]
+    fn reads_what_antigravity_reports() {
+        let json = r#"{"status":"SUCCESS","num_turns":0,"usage":{"output_tokens":0},"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.85,"reset_time":"1970-01-05T07:00:00Z"},{"window":"5h","remaining_fraction":0.80,"reset_time":"1970-01-02T04:30:00Z"}]},{"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":1}]}]}}}"#;
+        let Report::Many(plans) = antigravity_report(json, 9) else { panic!() };
+        assert_eq!(plans.len(), 2);
+        assert_eq!((plans[0].id.as_str(), plans[0].maker.as_str(), plans[0].name.as_str(), plans[0].seen), ("antigravity#Gemini Models", "Antigravity", "Gemini Models", 9));
+        assert_eq!(plans[0].windows[0], win(20.0, DAY + 16200, 5 * 3600));
+        assert_eq!(plans[0].windows[1], win(15.0, 4 * DAY + 25200, 7 * DAY));
+        assert_eq!(plans[1].name, "Claude and GPT models");
+        assert_eq!(plans[1].windows[0], win(0.0, 0, 5 * 3600));
+        for none in ["", "error", "{}", r#"{"command":{"data":{"groups":[]}}}"#] {
+            assert_eq!(antigravity_report(none, 0), Report::Nothing, "{none}");
+        }
+        assert_eq!(antigravity_report(r#"{"num_turns":1}"#, 0), Report::Spent);
     }
 }

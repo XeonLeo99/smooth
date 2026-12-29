@@ -18,6 +18,7 @@ const WATCH: i64 = 1800;
 pub enum Who {
     Claude,
     Codex,
+    Antigravity,
 }
 /// How the last question went.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,12 +50,12 @@ struct Memory {
     /// When it was last asked, however that went.
     at: Option<i64>,
     outcome: Outcome,
-    plan: Option<Plan>,
+    plans: Vec<Plan>,
 }
-static MEMORY: [Mutex<Memory>; 2] = [const { Mutex::new(Memory::NEW) }; 2];
+static MEMORY: [Mutex<Memory>; 3] = [const { Mutex::new(Memory::NEW) }; 3];
 
 impl Memory {
-    const NEW: Memory = Memory { at: None, outcome: Outcome::None, plan: None };
+    const NEW: Memory = Memory { at: None, outcome: Outcome::None, plans: vec![] };
     /// Whether to ask now. `seen`: how old the newest numbers are, whoever they come from.
     fn due(&self, now: i64, seen: Option<i64>, by: Audience) -> bool {
         let within = |time: i64| [self.at, seen].into_iter().flatten().any(|t| (0..time).contains(&(now - t)));
@@ -68,7 +69,11 @@ impl Memory {
     fn heard(&mut self, answer: Result<Report, Outcome>) {
         self.outcome = match answer {
             Ok(Report::Limits(p)) => {
-                self.plan = Some(p);
+                self.plans = vec![p];
+                Outcome::Limits
+            }
+            Ok(Report::Many(ps)) => {
+                self.plans = ps;
                 Outcome::Limits
             }
             Ok(Report::Nothing) => Outcome::Nothing,
@@ -79,9 +84,9 @@ impl Memory {
 }
 
 /// What is known from asking so far.
-pub fn known(who: Who) -> (Option<Plan>, Outcome) {
+pub fn known(who: Who) -> (Vec<Plan>, Outcome) {
     let m = MEMORY[who as usize].lock().unwrap();
-    (m.plan.clone(), m.outcome)
+    (m.plans.clone(), m.outcome)
 }
 /// It was switched off, or somebody else has signed in: the next question is the first again. Unless questions cost something.
 pub fn forget(who: Who) {
@@ -104,6 +109,7 @@ pub fn ask(who: Who, seen: Option<i64>, by: Audience) -> bool {
     let answer = match who {
         Who::Claude => find_claude().and_then(|exe| claude(&exe, &util::data_dir(), PATIENCE)),
         Who::Codex => find_codex().ok_or(Outcome::Missing).and_then(|exe| codex(&exe, &util::data_dir(), PATIENCE)),
+        Who::Antigravity => find_antigravity().ok_or(Outcome::Missing).and_then(|exe| antigravity(&exe, &util::data_dir(), PATIENCE)),
     };
     MEMORY[who as usize].lock().unwrap().heard(answer);
     true
@@ -146,6 +152,19 @@ fn codex(exe: &Path, dir: &Path, time: Duration) -> Result<Report, Outcome> {
         }
     });
     done.ok().and(answer).ok_or(Outcome::Silent)
+}
+/// Antigravity CLI answers `agy usage --json` directly without starting a turn.
+fn antigravity(exe: &Path, dir: &Path, time: Duration) -> Result<Report, Outcome> {
+    let mut all = String::new();
+    let done = talk(exe, &["usage", "--json"], dir, time, None, |line| {
+        all += line;
+        all.push('\n');
+        Next::Listen
+    });
+    match (usage::antigravity_report(&all, util::now()), done) {
+        (Report::Nothing, Err(_) | Ok(false)) => Err(Outcome::Silent),
+        (r, _) => Ok(r),
+    }
 }
 
 /// The newest Claude Code on this computer.
@@ -216,6 +235,10 @@ fn find_codex() -> Option<PathBuf> {
     }
     all.into_iter().filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p))).max().map(|x| x.1)
 }
+fn find_antigravity() -> Option<PathBuf> {
+    let dirs = commands().into_iter().chain(var("LOCALAPPDATA").map(|l| l.join(r"agy\bin")));
+    dirs.map(|d| d.join("agy.exe")).filter(|p| p.is_file()).filter_map(|p| Some((p.metadata().ok()?.modified().ok()?, p))).max_by_key(|x| x.0).map(|x| x.1)
+}
 fn below(dir: PathBuf, deep: u32, found: &mut Vec<PathBuf>) {
     for p in list(dir) {
         if p.is_dir() {
@@ -236,7 +259,7 @@ mod tests {
 
     #[test]
     fn asks_only_when_it_is_worth_it() {
-        let due = |at, outcome, seen, by| Memory { at, outcome, plan: None }.due(5000, seen, by);
+        let due = |at, outcome, seen, by| Memory { at, outcome, plans: vec![] }.due(5000, seen, by);
         assert!(due(None, Outcome::None, None, Audience::Bar) && due(None, Outcome::None, Some(4000), Audience::Panel));
         assert!(!due(None, Outcome::None, None, Audience::Nobody), "nobody sees it");
         assert!(!due(None, Outcome::None, Some(4500), Audience::Panel), "somebody else has just told");
@@ -321,6 +344,15 @@ Start-Sleep 300"#;
         let mut found = vec![];
         below(dir.clone(), 8, &mut found);
         assert_eq!(found, [deep.join("codex.exe")]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn talks_with_antigravity() {
+        let says = r#"{"status":"SUCCESS","num_turns":0,"command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.8}]}]}}}"#;
+        let (exe, dir) = fake("agy", &format!("echo %*>>\"%~dp0asked.txt\"\r\necho {says}"));
+        let Ok(Report::Many(plans)) = antigravity(&exe, &dir, LONG) else { panic!("no limits") };
+        assert_eq!(std::fs::read_to_string(dir.join("asked.txt")).unwrap().trim(), "usage --json");
+        assert_eq!((plans[0].maker.as_str(), plans[0].windows[0].used), ("Antigravity", 20.0));
         let _ = std::fs::remove_dir_all(dir);
     }
 }

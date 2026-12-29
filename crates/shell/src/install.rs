@@ -22,6 +22,8 @@ type Done = windows::core::Result<()>;
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Task Manager's switch for it.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const APPROVED_STARTUP: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
+const STARTUP_LNK: &str = "Smooth.lnk";
 const REMOVE: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Smooth";
 
 fn exe() -> PathBuf {
@@ -31,28 +33,71 @@ fn wrong(m: impl std::fmt::Display) -> Error {
     Error::new(E_FAIL, m.to_string())
 }
 
+fn startup_link() -> PathBuf {
+    apps::startup_dir().unwrap_or_else(|| folder("APPDATA", r"Microsoft\Windows\Start Menu\Programs\Startup")).join(STARTUP_LNK)
+}
+fn approved_off(key: &str, name: &str) -> bool {
+    util::reg_bytes(HKEY_CURRENT_USER, key, name).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0))
+}
+fn startup_target_valid(link: &Path) -> bool {
+    if !link.is_file() {
+        return false;
+    }
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    apps::link_target(&link.to_string_lossy()).is_some_and(|t| Path::new(&t).is_file())
+}
+fn write_startup_link(target: &Path) -> Done {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    }
+    let link = startup_link();
+    if let Some(dir) = link.parent() {
+        std::fs::create_dir_all(dir).map_err(wrong)?;
+    }
+    apps::write_link(&link, &target.to_string_lossy(), "", tr("A shell for Windows 11"))
+}
+
 /// Whether what stands there still starts something.
 fn starts(entry: &str) -> bool {
     let there = |p: &str| Path::new(p).is_file();
     there(&smooth_core::removal::split(entry, there).0)
 }
 pub fn autostart() -> bool {
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| starts(&e))
+    let reg = !approved_off(APPROVED, APP) && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| starts(&e));
+    let link = !approved_off(APPROVED_STARTUP, STARTUP_LNK) && startup_target_valid(&startup_link());
+    reg || link
 }
 /// The copy that was to start with Windows is gone or lies elsewhere now: then it is this one. Another copy that is
 /// still there was chosen, and stays.
 pub fn mend_autostart() {
-    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| !starts(&e)) {
-        let _ = util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()));
+    if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some_and(|e| !starts(&e)) && util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display())).is_err() {
+        util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        let _ = write_startup_link(&exe());
+    }
+    let link = startup_link();
+    if link.is_file() && !startup_target_valid(&link) {
+        let _ = write_startup_link(&exe());
     }
 }
 pub fn set_autostart(on: bool) -> Done {
     util::reg_delete(HKEY_CURRENT_USER, APPROVED, APP);
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED_STARTUP, STARTUP_LNK);
+    let link = startup_link();
     if on {
-        util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display()))
+        if util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{}\"", exe().display())).is_ok() {
+            let _ = std::fs::remove_file(&link);
+            Ok(())
+        } else {
+            // Fall back to the user's Startup folder when security software blocks Run writes.
+            write_startup_link(&exe())
+        }
     } else {
         util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+        if link.is_file() {
+            std::fs::remove_file(&link).map_err(wrong)?;
+        }
         Ok(())
     }
 }
@@ -116,7 +161,12 @@ pub fn install() -> Done {
     if from != to {
         // From now on Windows starts the installed copy, not the downloaded one.
         if util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some() {
-            util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\""))?;
+            if util::reg_set_text(HKEY_CURRENT_USER, RUN, APP, &format!("\"{path}\"")).is_err() {
+                util::reg_delete(HKEY_CURRENT_USER, RUN, APP);
+                write_startup_link(&to)?;
+            }
+        } else if startup_link().is_file() {
+            write_startup_link(&to)?;
         }
         let spawn = |flags: u32| Command::new(&to).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).creation_flags(flags).spawn();
         let base = CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0;

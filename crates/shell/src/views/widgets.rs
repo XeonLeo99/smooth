@@ -443,7 +443,12 @@ fn limits(ui: &mut Ui, mut a: Rect) {
         ui.button(foot, None, tr("Choose sources"), Kind::Normal, Act::Open(What::Settings(Page::Ai)));
         return;
     }
-    ui.out.body = Some((a, plans_height(st)));
+    // Relay total is edited in Settings → AI limits (same field row as
+    // every other setting); the panel itself only shows the numbers.
+    let foot = a.cut_bottom(30.0);
+    let left = format!("${:.2}", st.cfg.ai.relay_total);
+    ui.text(&format!("Relay total {left}"), rect(foot.x, foot.y + 5.0, foot.w, 20.0), 12.0, 400, ui.c.faint);
+    ui.out.body = Some((a, plans_height(st) + 34.0));
 }
 /// The card of a service, with its icon. What is left of its first line, and what is below.
 fn service(ui: &mut Ui, r: Rect, maker: &str) -> (Rect, Rect) {

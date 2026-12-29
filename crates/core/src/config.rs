@@ -1058,13 +1058,16 @@ pub struct Ai {
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
-    /// Ask Claude Code itself, which starts it for a moment. The same for Codex.
+    /// Ask Claude Code itself, which starts it for a moment. The same for Codex and Antigravity.
     pub ask_claude: bool,
     pub ask_codex: bool,
+    pub ask_antigravity: bool,
     /// Read what Orca writes down.
     pub orca: bool,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
+    /// Total quota in USD for a pay-by-use relay with no finite limit of its own.
+    pub relay_total: f64,
     pub number: Number,
     /// The session and the week next to each other, whatever `number` says.
     pub both: bool,
@@ -1316,8 +1319,10 @@ impl Default for Ai {
             codex: true,
             ask_claude: false,
             ask_codex: false,
+            ask_antigravity: false,
             orca: false,
             sources: vec![],
+            relay_total: 100.0,
             number: Number::Fullest,
             both: false,
             count: Count::Left,
@@ -1866,7 +1871,7 @@ mod tests {
     #[test]
     fn no_program_is_asked_unless_somebody_wants_it() {
         let ai = |s: &str| Config::parse(s).ai;
-        assert!(!ai("[ai]\ncodex = false\n").ask_claude && !ai("").ask_codex && !ai("").orca && ai("[ai]\nask_codex = true\n").ask_codex);
+        assert!(!ai("[ai]\ncodex = false\n").ask_claude && !ai("").ask_codex && !ai("").ask_antigravity && !ai("").orca && ai("[ai]\nask_codex = true\n").ask_codex);
     }
     #[test]
     fn limits_count_down_unless_told_otherwise() {

@@ -1081,6 +1081,19 @@ impl App {
                     self.say(tr("There is no such file"), &from);
                 }
             }
+            Field::RelayTotal => {
+                let t = text.trim().replace(',', ".");
+                if let Ok(v) = t.parse::<f64>() {
+                    if v.is_finite() && v > 0.0 {
+                        clear(self);
+                        self.set(|c| c.ai.relay_total = v);
+                        // Persist now (not on blur/debounce) so the refresh
+                        // script sees the new total without waiting.
+                        self.save_now();
+                    }
+                }
+                self.set_field(None);
+            }
             Field::Name | Field::Words | Field::Engine | Field::Github => self.set_field(None),
         }
     }
@@ -1103,6 +1116,13 @@ impl App {
             Field::Github => {
                 let name = feeds::github_user(&t).to_string();
                 self.set(|c| c.feeds.github = name)
+            }
+            Field::RelayTotal => {
+                if let Ok(v) = t.replace(',', ".").parse::<f64>() {
+                    if v.is_finite() && v > 0.0 {
+                        self.set(|c| c.ai.relay_total = v);
+                    }
+                }
             }
             _ => {}
         }
